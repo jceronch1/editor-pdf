@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   ChevronDown,
@@ -12,6 +12,7 @@ import {
   Type,
   Image as ImageIcon,
   Highlighter,
+  Signature as SignatureIcon,
   ScanText,
   Search,
   Minus,
@@ -45,6 +46,9 @@ import {
   FileText,
   Sheet as SheetIcon,
   FileType,
+  Moon,
+  Sun,
+  AppWindow,
 } from 'lucide-react'
 import '@fontsource-variable/inter'
 import './style.css'
@@ -54,10 +58,25 @@ import { Toolbox, ToolBar, type Action } from './Toolbox'
 import { readingOrder } from './structureModel'
 import { Structure } from './Structure'
 import './structure.css'
+import './dark.css'
+import { applyTheme, saveTheme, savedTheme, systemPrefersDark, type Theme } from './theme'
 import { responsePages, replacedText, type Target } from './assistantText'
 import logo from './mark.svg'
 import { Canvas, Thumb } from './Canvas'
 import { Inspector } from './Inspector'
+import { version } from '../package.json'
+import {
+  AUTOSAVE_MS,
+  claimSlot,
+  createAutosaver,
+  idbStore,
+  recoveryAge,
+  shouldAutosave,
+  type Locks,
+  type Recovery,
+} from './recovery'
+import { addSignature, clearBackground, fitSize, listSignatures, removeSignature, type Signature } from './signatures'
+import { allowWrite, canSaveToDisk, droppedHandle, kindFor, pickToOpen, pickToSave, suggestedName, writeFile, type DiskFile } from './files'
 import {
   api,
   ApiError,
@@ -96,7 +115,8 @@ const exportFormats = {
   txt: 'Texto (.txt)',
 }
 type ExportKind = keyof typeof exportFormats
-type Modal = 'convert' | 'password' | 'rename' | 'ocr' | 'help' | 'discard' | 'warning' | 'error'
+type SaveMode = 'download' | 'save' | 'saveAs'
+type Modal = 'convert' | 'password' | 'rename' | 'ocr' | 'help' | 'discard' | 'recover' | 'warning' | 'error'
 const labels = {
   convert: 'Exportar el documento',
   password: 'PDF protegido',
@@ -104,6 +124,7 @@ const labels = {
   ocr: 'Reconocer texto',
   help: 'Cómo editar en Pliego',
   discard: 'Cambiar de documento',
+  recover: 'Recuperar trabajo sin guardar',
   warning: 'Revisar antes de exportar',
   error: 'No se pudo completar la operación',
 }
@@ -144,6 +165,9 @@ function App() {
   )
   const [left, setLeft] = useState(innerWidth > 860),
     [right, setRight] = useState(innerWidth > 860)
+  const [theme, setTheme] = useState<Theme>(() =>
+    document.documentElement.classList.contains('dark') ? 'dark' : 'light',
+  )
   const [menu, setMenu] = useState(''),
     [modal, setModal] = useState<Modal>()
   const [busy, setBusy] = useState('Abriendo documento…'),
@@ -172,6 +196,45 @@ function App() {
   const group = useRef({ name: '', time: 0 })
   const file = useRef<HTMLInputElement>(null),
     picture = useRef<HTMLInputElement>(null)
+  // Archivo del disco donde Guardar escribe; solo existe en navegadores con File System Access.
+  const disk = useRef<DiskFile | null>(null),
+    pendingDisk = useRef<DiskFile | null>(null),
+    pendingSave = useRef<SaveMode>('download')
+  const diskSave = canSaveToDisk()
+  const signatureFile = useRef<HTMLInputElement>(null)
+  const [signatures, setSignatures] = useState<Signature[]>(() => {
+    try {
+      return listSignatures(localStorage)
+    } catch {
+      return []
+    }
+  })
+  // Copia automática del proyecto en este navegador; se borra al guardar o al descartar.
+  // Cada pestaña del navegador tiene su propia copia.
+  const autosaver = useMemo(() => {
+    try {
+      let tabs: Storage | undefined
+      try {
+        tabs = sessionStorage
+      } catch {
+        tabs = undefined
+      }
+      const claim = claimSlot(tabs, (navigator as Navigator & { locks?: Locks }).locks).catch(() => ({
+        slot: 'actual',
+        live: new Set<string>(),
+      }))
+      return createAutosaver(
+        idbStore(
+          indexedDB,
+          claim.then((c) => c.slot),
+        ),
+        claim.then((c) => c.live),
+      )
+    } catch {
+      return null
+    }
+  }, [])
+  const [recovered, setRecovered] = useState<Recovery | null>(null)
   const surface = useRef<HTMLDivElement>(null),
     notice = useRef(0),
     dragPage = useRef(-1)
@@ -422,32 +485,69 @@ function App() {
     apply({ pages: list, i })
     setEditing(false)
   }
-  async function image(f: File) {
-    try {
+  const readImage = (f: File) =>
+    new Promise<string>((resolve, reject) => {
       if (!['image/png', 'image/jpeg'].includes(f.type)) throw Error('Elige una imagen JPG o PNG.')
       if (f.size > 20 * 1024 ** 2) throw Error('Elige una imagen de hasta 20 MB.')
-      const data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => resolve(String(reader.result))
-        reader.onerror = reject
-        reader.readAsDataURL(f)
-      })
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result))
+      reader.onerror = reject
+      reader.readAsDataURL(f)
+    })
+  // Coloca una imagen en el centro de la vista, sin pasar de `fraction` del ancho y alto de la hoja.
+  async function placeImage(data: string, fraction = 0.45) {
+    const img = new Image()
+    img.src = data
+    await img.decode()
+    if (img.width * img.height > 36e6) throw Error('Elige una imagen de hasta 36 megapíxeles.')
+    const factor = Math.min((p.w * fraction) / img.width, (p.h * fraction) / img.height, 1)
+    const w = img.width * factor,
+      h = img.height * factor
+    const y = (surface.current!.scrollTop + surface.current!.clientHeight / 2 - 30) / scale - h / 2
+    addBlock({
+      ...fresh((p.w - w) / 2, y),
+      kind: 'image',
+      w,
+      h,
+      data,
+      text: '',
+    })
+  }
+  async function image(f: File) {
+    try {
+      await placeImage(await readImage(f))
+    } catch (e) {
+      fail(e)
+    }
+  }
+  // Guarda una firma o sello escaneado en este navegador, con el fondo claro transparente, y lo coloca.
+  async function newSignature(f: File) {
+    try {
       const img = new Image()
-      img.src = data
+      img.src = await readImage(f)
       await img.decode()
-      if (img.width * img.height > 36e6) throw Error('Elige una imagen de hasta 36 megapíxeles.')
-      const factor = Math.min((p.w * 0.45) / img.width, (p.h * 0.45) / img.height, 1)
-      const w = img.width * factor,
-        h = img.height * factor
-      const y = (surface.current!.scrollTop + surface.current!.clientHeight / 2 - 30) / scale - h / 2
-      addBlock({
-        ...fresh((p.w - w) / 2, y),
-        kind: 'image',
-        w,
-        h,
-        data,
-        text: '',
-      })
+      const size = fitSize(img.width, img.height)
+      const canvas = document.createElement('canvas')
+      canvas.width = size.width
+      canvas.height = size.height
+      const ctx = canvas.getContext('2d')!
+      ctx.drawImage(img, 0, 0, size.width, size.height)
+      const pixels = ctx.getImageData(0, 0, size.width, size.height)
+      clearBackground(pixels.data)
+      ctx.putImageData(pixels, 0, 0)
+      const data = canvas.toDataURL('image/png')
+      const name = f.name.replace(/\.(png|jpe?g)$/i, '').slice(0, 40) || 'Firma'
+      setSignatures(addSignature(localStorage, { id: uid(), name, data }))
+      setMenu('')
+      await placeImage(data, 0.3)
+    } catch (e) {
+      fail(e)
+    }
+  }
+  async function placeSignature(signature: Signature) {
+    setMenu('')
+    try {
+      await placeImage(signature.data, 0.3)
     } catch (e) {
       fail(e)
     }
@@ -526,23 +626,37 @@ function App() {
       undo.current = []
       redo.current = []
       document.title = next.name + ' · Pliego'
+      disk.current = pendingDisk.current
       if (!mobile) setRight(true)
+      return true
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         setInput('')
         setModal('password')
         setError(password ? 'Contraseña incorrecta. ' + e.message : e.message)
       } else fail(e)
+      return false
     } finally {
       setBusy('')
     }
   }
-  function requestOpen(src: Source) {
+  function requestOpen(src: Source, handle: DiskFile | null = null) {
     setMenu('')
+    pendingDisk.current = handle
     if (dirty) {
       source.current = src
       setModal('discard')
     } else load(src)
+  }
+  async function openDialog() {
+    if (!diskSave) return file.current?.click()
+    setMenu('')
+    try {
+      const picked = await pickToOpen()
+      if (picked) requestOpen(picked.file, picked.handle)
+    } catch (e) {
+      fail(e)
+    }
   }
   function chooseFormat(kind: ExportKind) {
     setMenu('')
@@ -600,11 +714,15 @@ function App() {
       setBusy('')
     }
   }
-  async function download(asProject = false, confirmed = false) {
-    if (!doc) return
+  async function download(asProject = false, confirmed = false, mode: SaveMode = 'download'): Promise<boolean> {
+    if (!doc) return false
     setMenu('')
     setEditing(false)
-    if (!confirmed && !asProject) {
+    if (!diskSave) mode = 'download'
+    // Guardar escribe sobre el archivo abierto; sin archivo, pregunta dónde como Guardar como.
+    let target = mode === 'save' ? disk.current : null
+    let kind = target ? kindFor(target.name) : asProject ? 'pliego' : 'pdf'
+    if (!confirmed && kind === 'pdf') {
       const warnings = pages
         .map((page, idx) => (page.blocks.some((o) => issue(page, o)) ? idx + 1 : null))
         .filter(Boolean)
@@ -614,14 +732,26 @@ function App() {
             warnings.join(', ') +
             '. Puedes revisarlos en Vista previa antes de exportar.',
         )
+        pendingSave.current = mode
         setModal('warning')
-        return
+        return false
       }
     }
     setModal(undefined)
-    setBusy(asProject ? 'Guardando proyecto…' : 'Preparando PDF…')
     try {
-      const blob = asProject
+      if (target) {
+        if (!(await allowWrite(target))) {
+          notify('No se guardó: el navegador no dio permiso para escribir en ' + target.name + '.')
+          return false
+        }
+      } else if (mode !== 'download') {
+        target = await pickToSave(doc.name, kind)
+        if (!target) return false
+        kind = kindFor(target.name)
+      }
+      const project_ = kind === 'pliego'
+      setBusy(project_ ? 'Guardando proyecto…' : target ? 'Guardando PDF…' : 'Preparando PDF…')
+      const blob = project_
         ? await project({ ...doc, pages })
         : await (
             await api('export', {
@@ -629,15 +759,55 @@ function App() {
               pages: pages.map((page) => spec(page)),
             })
           ).blob()
-      const name = basename(doc.name) + (asProject ? '.pliego' : ' - editado.pdf')
+      if (target) {
+        await writeFile(target, blob)
+        const saved = target,
+          // Como al abrir un proyecto, el documento conserva un nombre de PDF para exportar y convertir.
+          shown = suggestedName(saved.name, 'pdf')
+        disk.current = saved
+        setDoc((d) => (d ? { ...d, name: shown } : d))
+        document.title = shown + ' · Pliego'
+        setDirty(false)
+        autosaver?.clear().catch(() => {})
+        notify('Guardado · ' + saved.name)
+        return true
+      }
+      const name = basename(doc.name) + (project_ ? '.pliego' : ' - editado.pdf')
       save(blob, name)
       setDirty(false)
+      autosaver?.clear().catch(() => {})
       notify('Descarga preparada · ' + name)
+      return true
     } catch (e) {
       fail(e)
+      return false
     } finally {
       setBusy('')
     }
+  }
+  async function recover() {
+    const copy = recovered
+    if (!copy) return
+    setRecovered(null)
+    pendingDisk.current = null
+    const file = new File([copy.data], copy.name.replace(/\.pdf$/i, '') + ' (recuperado).pliego')
+    // El trabajo recuperado sigue sin guardar hasta que el usuario lo guarde.
+    if (await load(file)) {
+      autosaver?.adopt(copy).catch(() => {})
+      setDirty(true)
+      notify('Trabajo recuperado. Guárdalo para conservarlo.')
+    }
+  }
+  function forgetRecovery() {
+    const slot = recovered?.slot
+    setRecovered(null)
+    setModal(undefined)
+    autosaver?.forget(slot).catch(() => {})
+  }
+  async function saveThenOpen() {
+    // Guarda el proyecto actual y, si salió bien, abre el documento pendiente.
+    const pending = source.current
+    if (await download(true, false, 'saveAs')) await load(pending)
   }
   function commitRevision(next: Doc, snapshot: Snapshot, info: string) {
     apply(snapshot)
@@ -841,8 +1011,28 @@ function App() {
     setMenu('')
   }
   useEffect(() => {
-    load(new URLSearchParams(location.search).get('ejemplo') === 'estructura' ? 'structure' : 'demo')
+    const query = new URLSearchParams(location.search)
+    load(query.has('nuevo') ? 'blank' : query.get('ejemplo') === 'estructura' ? 'structure' : 'demo')
+    autosaver
+      ?.read()
+      .then((copy) => {
+        if (!copy) return
+        setRecovered(copy)
+        setModal('recover')
+      })
+      .catch(() => {})
   }, [])
+  const latest = useRef({ doc, pages })
+  latest.current = { doc, pages }
+  useEffect(() => {
+    if (!dirty || !autosaver || !shouldAutosave(doc)) return
+    const id = setInterval(() => {
+      const { doc: d, pages: list } = latest.current
+      if (!d || !dirty) return
+      autosaver.save(d, () => project({ ...d, pages: list })).catch(() => {})
+    }, AUTOSAVE_MS)
+    return () => clearInterval(id)
+  }, [dirty, !!doc && shouldAutosave(doc)])
   useEffect(() => {
     const narrow = matchMedia('(max-width:860px)')
     const updatePanels = () => {
@@ -921,12 +1111,13 @@ function App() {
       }
       if (ctrl && k === 's') {
         e.preventDefault()
-        download(e.shiftKey)
+        if (diskSave) download(false, false, e.shiftKey ? 'saveAs' : 'save')
+        else download(e.shiftKey)
         return
       }
       if (ctrl && k === 'o') {
         e.preventDefault()
-        file.current?.click()
+        openDialog()
         return
       }
       if (ctrl && k === 'f') {
@@ -1051,7 +1242,11 @@ function App() {
         e.preventDefault()
         setDragging(false)
         const f = e.dataTransfer.files[0]
-        if (f && !busy && !tools && !modal && !structure) requestOpen(f)
+        if (f && !busy && !tools && !modal && !structure) {
+          // La ubicación del archivo se pide durante el evento; después ya no está disponible.
+          const handle = diskSave ? droppedHandle(e.dataTransfer.items[0]) : Promise.resolve(null)
+          handle.then((h) => requestOpen(f, h))
+        }
       }}
     >
       <input
@@ -1062,6 +1257,18 @@ function App() {
         onChange={(e) => {
           const f = e.target.files?.[0]
           if (f) requestOpen(f)
+          e.target.value = ''
+        }}
+      />
+      <input
+        hidden
+        ref={signatureFile}
+        type="file"
+        aria-label="Imagen de firma o sello"
+        accept="image/png,image/jpeg"
+        onChange={(e) => {
+          const f = e.target.files?.[0]
+          if (f) newSignature(f)
           e.target.value = ''
         }}
       />
@@ -1081,7 +1288,7 @@ function App() {
           <header>
             <div className="brand">
               <img src={logo} alt="" />
-              <span>Pliego 3.2.1</span>
+              <span>Pliego {version}</span>
             </div>
             <i className="separator" />
             <div className="popover filename">
@@ -1107,6 +1314,15 @@ function App() {
                     <FilePlus2 />
                     Nuevo PDF en blanco
                   </button>
+                  <button
+                    onClick={() => {
+                      setMenu('')
+                      window.open(location.pathname + '?nuevo', '_blank')
+                    }}
+                  >
+                    <AppWindow />
+                    Abrir otra pestaña de Pliego
+                  </button>
                   <button onClick={() => requestOpen('demo')}>
                     <BookOpen />
                     Abrir ejemplo
@@ -1116,7 +1332,7 @@ function App() {
                     Ejemplo de estructura
                   </button>
                   <hr />
-                  <button onClick={() => download(true)}>
+                  <button onClick={() => download(true, false, 'saveAs')}>
                     <Save />
                     Guardar proyecto
                   </button>
@@ -1133,6 +1349,19 @@ function App() {
               )}
             </div>
             <div className="grow" />
+            <button
+              className="themeToggle"
+              title={theme === 'dark' ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'}
+              aria-label={theme === 'dark' ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'}
+              onClick={() => {
+                const next: Theme = theme === 'dark' ? 'light' : 'dark'
+                applyTheme(document.documentElement, next)
+                saveTheme(storage(), next)
+                setTheme(next)
+              }}
+            >
+              {theme === 'dark' ? <Sun /> : <Moon />}
+            </button>
             <button
               className="aiLaunch"
               aria-pressed={studio}
@@ -1162,21 +1391,34 @@ function App() {
             <button
               className="outline open"
               title="Abrir PDF o proyecto (Ctrl+O)"
-              onClick={() => file.current?.click()}
+              onClick={openDialog}
             >
               <FolderOpen />
               <span>Abrir PDF</span>
             </button>
             <div className="popover export">
-              <button className="primary" title="Exportar PDF (Ctrl+S)" onClick={() => download()}>
-                <Download />
-                <span>Exportar PDF</span>
-              </button>
+              {diskSave ? (
+                <button className="primary" title="Guardar (Ctrl+S)" onClick={() => download(false, false, 'save')}>
+                  <Save />
+                  <span>Guardar</span>
+                </button>
+              ) : (
+                <button className="primary" title="Exportar PDF (Ctrl+S)" onClick={() => download()}>
+                  <Download />
+                  <span>Exportar PDF</span>
+                </button>
+              )}
               <button className="primary" title="Otras opciones de guardado" onClick={() => toggle('save')}>
                 <ChevronDown />
               </button>
               {menu === 'save' && (
                 <div className="menu end">
+                  {diskSave && (
+                    <button title="Guardar como (Ctrl+Mayús+S)" onClick={() => download(false, false, 'saveAs')}>
+                      <Save />
+                      Guardar como…
+                    </button>
+                  )}
                   <button onClick={() => download()}>
                     <FileDown />
                     Descargar PDF
@@ -1199,7 +1441,7 @@ function App() {
                     Texto (.txt)
                   </button>
                   <hr />
-                  <button onClick={() => download(true)}>
+                  <button onClick={() => download(true, false, 'saveAs')}>
                     <Save />
                     Guardar proyecto editable
                   </button>
@@ -1258,6 +1500,37 @@ function App() {
                   <ImageIcon />
                   <span>Imagen</span>
                 </button>
+                <div className="popover signatures">
+                  <button title="Firma o sello" onClick={() => toggle('sign')}>
+                    <SignatureIcon />
+                    <span>Firma</span>
+                  </button>
+                  {menu === 'sign' && (
+                    <div className="menu">
+                      {signatures.map((s) => (
+                        <div className="signatureItem" key={s.id}>
+                          <button title={'Colocar ' + s.name} onClick={() => placeSignature(s)}>
+                            <img src={s.data} alt="" />
+                            <span>{s.name}</span>
+                          </button>
+                          <button
+                            className="signatureRemove"
+                            title={'Borrar ' + s.name + ' de este navegador'}
+                            onClick={() => setSignatures(removeSignature(localStorage, s.id))}
+                          >
+                            <X />
+                          </button>
+                        </div>
+                      ))}
+                      {!!signatures.length && <hr />}
+                      <button onClick={() => signatureFile.current?.click()}>
+                        <ImageIcon />
+                        Agregar firma o sello…
+                      </button>
+                      <p className="signatureNote">Se guardan solo en este navegador. El fondo blanco se quita.</p>
+                    </div>
+                  )}
+                </div>
                 <button
                   title="Resaltar"
                   className={mode === 'mark' ? 'selectedTool' : ''}
@@ -1717,8 +1990,9 @@ function App() {
                 <div className="shortcuts">
                   {[
                     'Abrir · Ctrl+O',
-                    'Exportar · Ctrl+S',
-                    'Guardar proyecto · Ctrl+Mayús+S',
+                    ...(diskSave
+                      ? ['Guardar · Ctrl+S', 'Guardar como · Ctrl+Mayús+S']
+                      : ['Exportar · Ctrl+S', 'Guardar proyecto · Ctrl+Mayús+S']),
                     'Buscar · Ctrl+F',
                     'Deshacer · Ctrl+Z',
                     'Rehacer · Ctrl+Y',
@@ -1743,6 +2017,8 @@ function App() {
                     const name = basename(input.trim().replace(/[\\/:*?"<>|]/g, '-')) + '.pdf'
                     setDoc({ ...doc, name })
                     document.title = name + ' · Pliego'
+                    // Con otro nombre, Guardar vuelve a preguntar dónde guardar.
+                    disk.current = null
                     setModal(undefined)
                   } else load(source.current, input)
                 }}
@@ -1900,7 +2176,12 @@ function App() {
                   {mixedScan && <option value="page">Imágenes de la página {i + 1}</option>}
                   {!!scans && <option value="all">Todas las páginas escaneadas ({scans})</option>}
                 </select>
-                <select className="field" value={lang} onChange={(e) => setLang(e.target.value)}>
+                <select
+                  className="field"
+                  aria-label="Idioma del reconocimiento"
+                  value={lang}
+                  onChange={(e) => setLang(e.target.value)}
+                >
                   <option value="spa+eng">Español e inglés</option>
                   <option value="spa">Español</option>
                   <option value="eng">Inglés</option>
@@ -1928,6 +2209,20 @@ function App() {
                 </div>
               </>
             )}
+            {modal === 'recover' && recovered && (
+              <>
+                <p>
+                  Hay una copia automática de <b>{recovered.name}</b> de {recoveryAge(recovered.time)} con
+                  cambios que no se guardaron. ¿Quieres recuperarla?
+                </p>
+                <div className="buttons">
+                  <button onClick={forgetRecovery}>Descartar copia</button>
+                  <button className="primary" onClick={recover}>
+                    Recuperar
+                  </button>
+                </div>
+              </>
+            )}
             {modal === 'discard' && (
               <>
                 <p>
@@ -1936,9 +2231,16 @@ function App() {
                 </p>
                 <div className="buttons">
                   {cancel}
-                  <button onClick={() => load(source.current)}>Descartar y abrir</button>
-                  <button className="primary" onClick={() => download(true)}>
-                    Guardar proyecto
+                  <button
+                    onClick={() => {
+                      autosaver?.clear().catch(() => {})
+                      load(source.current)
+                    }}
+                  >
+                    Descartar y abrir
+                  </button>
+                  <button className="primary" onClick={saveThenOpen}>
+                    Guardar proyecto y abrir
                   </button>
                 </div>
               </>
@@ -1950,8 +2252,8 @@ function App() {
                   {modal === 'warning' ? (
                     <>
                       {cancel}
-                      <button className="primary" onClick={() => download(false, true)}>
-                        Exportar de todos modos
+                      <button className="primary" onClick={() => download(false, true, pendingSave.current)}>
+                        {pendingSave.current === 'download' ? 'Exportar de todos modos' : 'Guardar de todos modos'}
                       </button>
                     </>
                   ) : (
@@ -1967,4 +2269,12 @@ function App() {
     </div>
   )
 }
+function storage() {
+  try {
+    return localStorage
+  } catch {
+    return undefined
+  }
+}
+applyTheme(document.documentElement, savedTheme(storage(), systemPrefersDark()))
 createRoot(document.getElementById('root')!).render(<App />)

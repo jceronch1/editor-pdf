@@ -8,6 +8,18 @@ La barra de herramientas aparece bajo las opciones de edición. Pulsa **Herramie
 
 ![Barra con las nueve herramientas](../capturas/Herramientas.png)
 
+## Firmas y sellos guardados
+
+Escanea o fotografía tu firma o el sello sobre papel blanco y guárdalo como PNG o JPG. Pulsa **Firma → Agregar firma o sello…** y elige el archivo. Pliego quita el fondo claro, guarda la imagen en este navegador y la coloca en la página. La próxima vez solo tendrás que pulsar **Firma** y elegirla de la lista. Puedes moverla y cambiar su tamaño como cualquier imagen. La **×** junto a cada firma la borra del navegador. Se guardan hasta 8 y nunca salen de tu equipo. Es una firma visible, no una firma digital con certificado.
+
+## Varios PDF a la vez
+
+Pulsa el nombre del documento y elige **Abrir otra pestaña de Pliego**. Se abre una pestaña nueva del navegador con un PDF en blanco, donde puedes abrir otro documento. Cada pestaña trabaja por su cuenta, con su propio historial de deshacer y su propia copia automática, y el nombre del documento aparece en la pestaña.
+
+## Tema oscuro
+
+El botón de la luna, arriba a la derecha, cambia la interfaz a colores oscuros; el sol la devuelve al tema claro. Las páginas del PDF y las miniaturas se siguen viendo blancas, tal como se imprimen. Pliego recuerda tu elección en este navegador. Si nunca la cambiaste, sigue el tema de Windows.
+
 ## Mover, redimensionar o borrar una imagen del PDF
 
 1. Abre un PDF y haz clic en una foto o un logotipo. Si queda detrás del texto, pulsa **Esc** y elige la imagen en **Propiedades**.
@@ -108,13 +120,21 @@ Las operaciones se aplican a la edición actual. Para trabajar con un intervalo 
 
 | Herramienta | Qué hace |
 |---|---|
-| Unir PDF | Añade otro PDF al final. |
+| Unir PDF | Añade otro PDF al final o después de la página que indiques (0 lo pone al principio). |
+| Fotos a PDF | Convierte fotos JPG o PNG del celular en páginas, en el orden en que las eliges. Busca la hoja en cada foto, la recorta y la endereza, y quita las sombras del papel en color, grises o blanco y negro. Si no distingue bien la hoja, usa la foto entera. Las páginas pueden ser A4, Carta o del tamaño de la foto. Sobre un PDF nuevo en blanco, las fotos lo reemplazan; en otro documento se insertan después de la página que indiques. |
 | Extraer páginas | Genera un PDF con las páginas elegidas, en el orden indicado. |
+| Dividir PDF | Corta el documento en varios PDF, cada cierta cantidad de páginas o por partes separadas con punto y coma (`1-3; 4-6`), y los descarga juntos en un ZIP. El documento abierto no cambia. Los PDF protegidos conservan su contraseña en cada parte. |
 | Girar páginas | Cambia la orientación de las hojas en pasos de 90°. |
 | Numerar páginas | Añade números al pie con posición y número inicial configurables. |
+| Encabezado y pie | Escribe una línea arriba, abajo o en ambos lados de las páginas elegidas. Acepta {pagina}, {total} y {fecha}. |
+| Resaltar y anotar | Resalta cada aparición de un texto con un color y, si quieres, una nota con tu nombre. Son anotaciones estándar: se ven en Acrobat, Edge o Chrome y en su panel de comentarios. El botón **Resaltar** de la barra de edición sigue sirviendo para marcar una zona a mano. |
 | Marca de agua | Añade texto diagonal con opacidad regulable. |
+| Tachar datos | Borra de verdad el texto que escribas, los DNI de 8 dígitos o los correos: quita las letras, los píxeles de las imágenes debajo y el dato en las propiedades y marcadores del archivo. Si el texto está partido en dos líneas o dentro de un campo de formulario, avisa y no aplica nada. En escaneos, usa OCR antes. Revisa el resultado antes de enviarlo. |
 | Proteger PDF | Crea una copia con contraseña de apertura y cifrado AES-256. |
+| Firma digital | Firma el PDF con tu certificado .p12 o .pfx y lo guarda como un archivo aparte (« - firmado.pdf»). Puede llevar un recuadro visible en la esquina inferior derecha de la página que elijas, con tu nombre y la fecha, más un motivo y un lugar opcionales. El certificado y su contraseña solo los usa Pliego en tu PC para esa firma: no se guardan ni se envían a internet, y la contraseña se pide cada vez. Firma al final, porque cualquier cambio posterior invalida la firma. No funciona con PDF protegidos con contraseña ni en páginas giradas con recuadro visible. La firma no lleva sello de tiempo de un servidor externo; Adobe la mostrará como válida si confía en la entidad que emitió tu certificado. |
 | Comprimir PDF | Optimiza los datos y puede reducir la resolución de imágenes grandes. En archivos cifrados se conserva la resolución. Si no se reduce el tamaño, mantiene los bytes de entrada. |
+| Guardar en PDF/A | Guarda una copia en PDF/A-2b, el formato de archivo a largo plazo que piden muchos trámites. Pliego valida la copia antes de entregarla: si el documento usa fuentes que no van dentro del archivo, tiene formularios u otros elementos que no puede comprobar, te dice el motivo y no entrega una copia dudosa. **Como imagen** guarda cada página como imagen a 200 ppp: siempre cumple PDF/A, pero el texto ya no se puede buscar ni copiar. Un PDF/A no puede llevar contraseña. |
+| Verificar firmas | Elige un PDF firmado que recibiste, sin abrirlo en el editor. Muestra por cada firma quién firmó, la entidad que emitió el certificado, la fecha, el motivo y si el documento cambió después. **Firma válida** significa que el documento está intacto y que Windows reconoce a la entidad emisora; si no la reconoce, avisa en ámbar. Pliego no consulta internet, así que no revisa revocaciones: para un trámite oficial confirma también en Adobe Acrobat Reader. |
 | Comparar versiones | Compara líneas de texto por número de página, con informe descargable y análisis opcional por IA. No detecta cambios puramente visuales. |
 | Extraer texto | Muestra el texto y permite copiarlo o descargarlo en TXT. |
 
@@ -144,13 +164,15 @@ El ajuste automático distingue entre papel y fotografía. Si hay dificultades p
 
 ## Cómo guardar
 
+En Chrome y Edge, Pliego guarda como un editor de escritorio: **Guardar** escribe sobre el archivo que abriste y **Guardar como…** te deja elegir carpeta, nombre y tipo (PDF o proyecto .pliego). La primera vez que guardas sobre un archivo, el navegador pide permiso para modificarlo. En otros navegadores los archivos se descargan como antes.
+
 | Acción | Resultado |
 |---|---|
-| Ctrl+S | Exporta una copia PDF con texto seleccionable. |
-| Ctrl+Mayús+S | Descarga un proyecto .pliego con el PDF base actual y los cambios. Se abre desde **Abrir PDF**. |
+| Ctrl+S | **Guardar**: escribe sobre el archivo abierto. Si el documento no viene de un archivo, pregunta dónde guardarlo. Sin Chrome ni Edge, exporta una copia PDF a Descargas. |
+| Ctrl+Mayús+S | **Guardar como…**: elige carpeta, nombre y tipo. Sin Chrome ni Edge, descarga un proyecto .pliego. |
 | Ctrl+O | Abre un PDF o proyecto. El programa avisa si hay cambios sin guardar. |
 
-Guarda antes de cerrar la pestaña. La sesión de edición se mantiene en memoria y no hay guardado automático. Los proyectos pueden contener el texto y las imágenes previas a la edición, aunque los hayas borrado. El historial de deshacer solo está disponible en la sesión abierta. No compartas un proyecto si solo quieres entregar el resultado final. Para los PDF cifrados, usa **Exportar PDF**. Se mantiene la protección y se desactiva el formato de proyecto sin cifrar. Los documentos con firmas digitales detectadas requieren una copia sin firmar.
+Mientras haya cambios sin guardar, Pliego hace cada minuto y medio una copia automática del proyecto en este navegador. Si la pestaña o el programa se cierran sin guardar, al volver a abrir Pliego te ofrece **Recuperar** o **Descartar copia**. Cada pestaña de Pliego tiene su propia copia, y al abrir solo se ofrece la de una pestaña que ya se cerró. La copia se borra al guardar o al descartar los cambios, y nunca sale de tu equipo. No se hace copia de los PDF protegidos con contraseña ni de documentos de más de 150 MB, así que guárdalos antes de cerrar. Los proyectos pueden contener el texto y las imágenes previas a la edición, aunque los hayas borrado. El historial de deshacer solo está disponible en la sesión abierta. No compartas un proyecto si solo quieres entregar el resultado final. Para los PDF cifrados, usa **Exportar PDF**. Se mantiene la protección y se desactiva el formato de proyecto sin cifrar. Los documentos con firmas digitales detectadas requieren una copia sin firmar. Por eso un PDF firmado con **Firma digital** no se vuelve a abrir en Pliego para editarlo: conserva el original sin firmar.
 
 ## Atajos
 
@@ -185,6 +207,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt pyinstaller==6.22.3
 npm.cmd ci
 npm.cmd run build
+npm.cmd run test:archivos
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 .\.venv\Scripts\python.exe app.py --server --port 5210
 ```
@@ -202,9 +225,12 @@ node tests/lotes.mjs
 node tests/estructura.mjs
 node tests/taller.mjs
 node tests/asistente.mjs
+node tests/guardar.mjs
 ```
 
 La prueba del asistente usa Ollama con `qwen3.5:2b`, un modelo local de búsqueda y una entrada de Ollama Cloud. Las solicitudes externas se bloquean durante esta prueba. Para una verificación independiente de cuatro copias exportadas y del taller de arquitectura, ejecuta `python tests/verificar.py --taller` con pypdf y Poppler disponibles. Los archivos de prueba y las capturas se generan en `tmp/qa-*`.
+
+Los colores del tema oscuro están en `src/dark.css`, que se genera desde las otras hojas de estilo. Si cambias un color, vuelve a generarlo con `node scripts/dark-theme.mjs`; `npm.cmd run test:archivos` avisa si quedó desactualizado.
 
 Para reconstruir el ejecutable, cierra las instancias de Pliego 3.2.1, actualiza la interfaz con `npm.cmd run build` y ejecuta `.\.venv\Scripts\python.exe build.py`. Las dos muestras ya están incluidas. Puedes regenerarlas con `demo.py` y `demo_estructura.py` con ReportLab, PyMuPDF, Pillow y las fuentes de Windows.
 

@@ -49,6 +49,43 @@ class TestPDFTools(unittest.TestCase):
         self.assertEqual(process(combined, "extract", {"range": " "}), combined)
         self.assertEqual(contents(a), ["Uno", "Dos", "Tres"])
 
+    def test_split_every_and_by_ranges(self):
+        import zipfile
+        data = pdf("Uno", "Dos", "Tres", "Cuatro", "Cinco")
+        def parts(options, password=""):
+            with zipfile.ZipFile(io.BytesIO(process(data if not password else protected, "split", options,
+                                                       password=password))) as z:
+                return {name: z.read(name) for name in z.namelist()}
+        every = parts({"mode": "every", "every": 2})
+        self.assertEqual(list(every), ["Parte 01 - paginas 1-2.pdf", "Parte 02 - paginas 3-4.pdf",
+                                       "Parte 03 - pagina 5.pdf"])
+        self.assertEqual([contents(p) for p in every.values()], [["Uno", "Dos"], ["Tres", "Cuatro"], ["Cinco"]])
+        ranges = parts({"mode": "ranges", "ranges": "1-2; 5, 3"})
+        self.assertEqual(list(ranges), ["Parte 01 - paginas 1-2.pdf", "Parte 02 - 2 paginas.pdf"])
+        self.assertEqual(contents(ranges["Parte 02 - 2 paginas.pdf"]), ["Cinco", "Tres"])
+        protected = process(data, "protect", {"password": "clave"})
+        for piece in parts({"mode": "every", "every": 3}, "clave").values():
+            with fitz.open("pdf", piece) as doc:
+                self.assertTrue(doc.needs_pass)
+                self.assertTrue(doc.authenticate("clave"))
+        for bad in ({"mode": "every", "every": 5}, {"mode": "every", "every": 0}, {"mode": "every"},
+                    {"mode": "ranges", "ranges": ""}, {"mode": "ranges", "ranges": "1-5"},
+                    {"mode": "ranges", "ranges": "1-2; 7"}, {"mode": "otro"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                process(data, "split", bad)
+
+    def test_merge_at_requested_position(self):
+        a, b = pdf("Uno", "Dos", "Tres"), pdf("Nuevo A", "Nuevo B")
+        self.assertEqual(contents(process(a, "merge", {"after": 0}, b)),
+                         ["Nuevo A", "Nuevo B", "Uno", "Dos", "Tres"])
+        self.assertEqual(contents(process(a, "merge", {"after": 1}, b)),
+                         ["Uno", "Nuevo A", "Nuevo B", "Dos", "Tres"])
+        self.assertEqual(contents(process(a, "merge", {"after": 3}, b)),
+                         ["Uno", "Dos", "Tres", "Nuevo A", "Nuevo B"])
+        for after in (-1, 4, "1", 1.5, True):
+            with self.subTest(after=after), self.assertRaises(ValueError):
+                process(a, "merge", {"after": after}, b)
+
     def test_rotate_relative_and_negative(self):
         data = pdf("Uno", "Dos", "Tres", "Cuatro", rotate=True)
         out = process(data, "rotate", {"range": "1-2,2,4", "degrees": -90})
@@ -95,6 +132,115 @@ class TestPDFTools(unittest.TestCase):
                         self.assertLess(p.rect.width - box.x1, 35)
         only = process(data, "number", {"range": "1,3", "start": 41})
         self.assertEqual(contents(only), ["Uno\n41", "Dos", "Tres\n42", "Cuatro"])
+
+    def test_header_and_footer_on_rotated_and_cropped_pages(self):
+        data = pdf("Uno", "Dos", "Tres", "Cuatro", rotate=True)
+        opts = {"range": "1-3", "header": "Sección de Evaluación – ESCOFFAA",
+                "footer": "Página {pagina} de {total} · {fecha}", "align": "center", "date": "16/12/2026"}
+        with fitz.open("pdf", process(data, "headerfooter", opts)) as doc:
+            for i, p in enumerate(doc):
+                if i == 3:
+                    self.assertEqual(p.get_text().strip(), "Cuatro")
+                    continue
+                self.assertEqual(p.rotation, 90 * i)
+                head = p.search_for(opts["header"])
+                foot = p.search_for(f"Página {i + 1} de 4 · 16/12/2026")
+                self.assertEqual(len(head), 1)
+                self.assertEqual(len(foot), 1)
+                top, bottom = head[0] * p.rotation_matrix, foot[0] * p.rotation_matrix
+                for box in (top, bottom):
+                    self.assertTrue(p.rect.contains(box))
+                    self.assertAlmostEqual(box.x0 + box.x1, p.rect.width, delta=1)
+                self.assertLess(top.y1, 40)
+                self.assertLess(p.rect.height - bottom.y1, 24)
+        for align in ("left", "right"):
+            with self.subTest(align=align), fitz.open(
+                    "pdf", process(data, "headerfooter", {"footer": "{pagina}", "align": align})) as doc:
+                for n, p in enumerate(doc, 1):
+                    box = p.search_for(str(n))[-1] * p.rotation_matrix
+                    if align == "left":
+                        self.assertLess(box.x0, 35)
+                    else:
+                        self.assertLess(p.rect.width - box.x1, 35)
+        for bad in ({}, {"header": "  "}, {"header": "x", "align": "top"}, {"footer": 3},
+                    {"header": "x" * 201}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                process(data, "headerfooter", bad)
+
+    def test_redact_removes_text_image_pixels_and_metadata(self):
+        stream = io.BytesIO()
+        Image.new("RGB", (400, 100), (200, 30, 30)).save(stream, "PNG")
+        with fitz.open() as doc:
+            p = doc.new_page(width=500, height=400)
+            p.insert_image(fitz.Rect(40, 60, 440, 160), stream=stream.getvalue())
+            p.insert_text((50, 100), "Titular: Juan Pérez, DNI 45678912", fontsize=12)
+            p.insert_text((50, 200), "Correo juan.perez@ejemplo.pe y texto que queda", fontsize=12)
+            p.insert_text((50, 230), "JUAN PÉREZ firma conforme", fontsize=12)
+            doc.new_page(width=500, height=400).insert_text((50, 100), "Juan Pérez en la página 2", fontsize=12)
+            doc.set_metadata({"title": "Informe de Juan Pérez", "author": "Mesa de partes"})
+            doc.set_toc([[1, "Datos de Juan Pérez", 1], [1, "Anexo", 2]])
+            data = doc.tobytes()
+        out = process(data, "redact", {"range": "1", "terms": ["  juan   pérez "], "patterns": ["dni", "email"]})
+        with fitz.open("pdf", out) as doc:
+            first = doc[0]
+            text = first.get_text()
+            for gone in ("Juan", "JUAN", "45678912", "@ejemplo"):
+                self.assertNotIn(gone, text)
+                self.assertNotIn(gone.encode(), first.read_contents())
+            for kept in ("Titular:", "texto que queda", "firma conforme"):
+                self.assertIn(kept, text)
+            self.assertIn("Juan Pérez", doc[1].get_text())
+            self.assertEqual(doc.metadata["title"], "Informe de █████")
+            self.assertEqual(doc.metadata["author"], "Mesa de partes")
+            self.assertEqual([e[1] for e in doc.get_toc()], ["Datos de █████", "Anexo"])
+            # Los píxeles de la imagen bajo el tachado se borran, no solo se tapan.
+            xref = first.get_images()[0][0]
+            pix = fitz.Pixmap(doc, xref)
+            box = first.search_for("Titular:")[0]
+            sample = pix.pixel(int((box.x1 + 30 - 40) / 400 * pix.width), int((box.y0 + box.y1) / 2 - 60) * pix.height // 100)
+            self.assertEqual(sample[:3], (255, 255, 255))
+            self.assertEqual(pix.pixel(5, 5)[:3], (200, 30, 30))
+
+    def test_highlight_with_note_survives_reopening(self):
+        data = pdf("Plazo de entrega: 15 días", "Sin coincidencias", "PLAZO vencido")
+        opts = {"range": "1-3", "terms": ["plazo"], "color": "green",
+                "note": "Revisar con logística", "author": "Fernando"}
+        with fitz.open("pdf", process(data, "highlight", opts)) as doc:
+            counts = [len(list(p.annots(types=[fitz.PDF_ANNOT_HIGHLIGHT]))) for p in doc]
+            self.assertEqual(counts, [1, 0, 1])
+            first = doc[0]
+            annot = next(first.annots())
+            self.assertEqual(annot.info["content"], "Revisar con logística")
+            self.assertEqual(annot.info["title"], "Fernando")
+            self.assertEqual(tuple(round(c, 2) for c in annot.colors["stroke"]), (.55, .9, .45))
+            self.assertTrue(annot.rect.intersects(first.search_for("Plazo")[0]))
+            # El texto sigue siendo texto: resaltar no lo altera.
+            self.assertEqual(doc[0].get_text().strip(), "Plazo de entrega: 15 días")
+        for bad in ({}, {"terms": ["x"]}, {"terms": ["plazo"], "color": "red"},
+                    {"terms": ["plazo"], "note": "n" * 501}, {"terms": "plazo"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                process(data, "highlight", bad)
+        with self.assertRaisesRegex(ValueError, "No se encontró"):
+            process(data, "highlight", {"terms": ["plazo"], "range": "2"})
+
+    def test_redact_refuses_what_it_cannot_remove(self):
+        data = pdf("Uno", "Dos")
+        for bad in ({}, {"terms": []}, {"terms": "Uno"}, {"terms": ["x"]}, {"terms": ["a" * 101]},
+                    {"patterns": ["telefono"]}, {"terms": [3]}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                process(data, "redact", bad)
+        with self.assertRaisesRegex(ValueError, "No se encontró"):
+            process(data, "redact", {"terms": ["Siete"]})
+        with fitz.open() as doc:
+            page = doc.new_page()
+            field = fitz.Widget()
+            field.field_name, field.field_type = "nombre", fitz.PDF_WIDGET_TYPE_TEXT
+            field.rect, field.field_value = fitz.Rect(50, 50, 250, 80), "Juan Pérez"
+            page.add_widget(field)
+            page.insert_text((50, 120), "Juan Pérez", fontsize=12)
+            form = doc.tobytes()
+        with self.assertRaisesRegex(ValueError, "campo de formulario"):
+            process(form, "redact", {"terms": ["Juan Pérez"]})
 
     def test_watermark_visible_center_and_opacity(self):
         data = pdf("Uno", "Dos", "Tres", "Cuatro", "Cinco", rotate=True)

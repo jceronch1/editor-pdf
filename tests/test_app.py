@@ -97,6 +97,57 @@ class TestEditorAPI(unittest.TestCase):
         for key in keys:
             self.request_api("original", 410, json={"key": key})
 
+    def test_highlight_kept_after_editing_and_exporting(self):
+        original = self.load(_source(1))
+        data = dict(key=original["key"], action="highlight", current="0", apply="1",
+                    options=json.dumps(dict(terms=["Texto que queda"], note="Ver anexo")),
+                    pages=(io.BytesIO(json.dumps([_page()]).encode()), "pages"))
+        revision = self.request_api("tools", data=data).get_json()["document"]
+        self.addCleanup(self.request_api, "close", 204, json={"key": revision["key"]})
+        edited = _page(items=[_text("Nota añadida")])
+        with fitz.open("pdf", self.export(revision["key"], [edited])) as d:
+            marks = list(d[0].annots(types=[fitz.PDF_ANNOT_HIGHLIGHT]))
+            self.assertEqual(len(marks), 1)
+            self.assertEqual(marks[0].info["content"], "Ver anexo")
+            self.assertIn("Nota añadida", d[0].get_text())
+
+    def test_split_downloads_zip_without_new_revision(self):
+        import zipfile
+        original = self.load(_source(3))
+        data = dict(key=original["key"], action="split", current="0", apply="1",
+                    options=json.dumps(dict(mode="every", every=1)),
+                    pages=(io.BytesIO(json.dumps([_page(), _page(1), _page(2)]).encode()), "pages"))
+        res = self.request_api("tools", data=data)
+        self.assertEqual(res.mimetype, "application/zip")
+        with zipfile.ZipFile(io.BytesIO(res.data)) as z:
+            self.assertEqual(len(z.namelist()), 3)
+            with fitz.open("pdf", z.read(z.namelist()[1])) as part:
+                self.assertIn("Informe anterior 2", part[0].get_text())
+
+    def test_photos_replace_a_blank_pdf_or_are_inserted(self):
+        from tests.test_scan_photos import photo
+        shots = lambda: [(io.BytesIO(photo()), "uno.jpg"), (io.BytesIO(photo(background=90)), "dos.jpg")]
+        blank = self.load()
+        page = dict(src=0, hidden=[], items=[], w=blank["pages"][0]["w"], h=blank["pages"][0]["h"])
+        data = dict(key=blank["key"], action="photos", current="0", apply="1", photo=shots(),
+                    options=json.dumps(dict(mode="bw", size="a4", after=1)),
+                    pages=(io.BytesIO(json.dumps([page]).encode()), "pages"))
+        revision = self.request_api("tools", data=data).get_json()["document"]
+        self.addCleanup(self.request_api, "close", 204, json={"key": revision["key"]})
+        self.assertEqual(len(revision["pages"]), 2)
+        original = self.load(_source(3))
+        data = dict(key=original["key"], action="photos", current="0", apply="1", photo=shots(),
+                    options=json.dumps(dict(mode="color", after=1)),
+                    pages=(io.BytesIO(json.dumps([_page(), _page(1), _page(2)]).encode()), "pages"))
+        revision = self.request_api("tools", data=data).get_json()["document"]
+        self.addCleanup(self.request_api, "close", 204, json={"key": revision["key"]})
+        self.assertEqual(len(revision["pages"]), 5)
+        self.assertTrue(revision["pages"][1]["hasImages"])
+        self.assertTrue(revision["pages"][3]["blocks"])
+        data.update(photo=[(io.BytesIO(b"no es una foto"), "x.jpg")],
+                    pages=(io.BytesIO(json.dumps([_page(), _page(1), _page(2)]).encode()), "pages"))
+        self.request_api("tools", 422, data=data)
+
     def test_new_scan_on_copy_of_empty_page(self):
         original = self.load()
         with fitz.open() as doc:

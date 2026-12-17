@@ -19,11 +19,28 @@ import {
   FolderOpen,
   Check,
   ShieldCheck,
+  PanelTop,
+  EyeOff,
+  Highlighter,
+  BadgeCheck,
+  KeyRound,
+  ShieldQuestion,
+  Split,
+  Images,
+  Archive,
 } from 'lucide-react'
 import { api, prepareDoc, save, spec, type Doc, type Sheet } from './model'
+import { canSaveToDisk, kindFor, pickToSave, writeFile } from './files'
 
 const tools = [
-  ['merge', 'Unir PDF', 'Añade otro documento al final.', FileStack, 'Unido'],
+  ['merge', 'Unir PDF', 'Añade otro documento al final o en la posición que elijas.', FileStack, 'Unido'],
+  [
+    'photos',
+    'Fotos a PDF',
+    'Convierte fotos del celular en páginas: recorta la hoja, la endereza y quita las sombras. En un PDF en blanco, las fotos lo reemplazan.',
+    Images,
+    'Fotos agregadas',
+  ],
   [
     'extract',
     'Extraer páginas',
@@ -31,9 +48,37 @@ const tools = [
     Scissors,
     'Selección',
   ],
+  [
+    'split',
+    'Dividir PDF',
+    'Corta el documento en varios PDF y los descarga juntos en un ZIP. El documento abierto no cambia.',
+    Split,
+    'Partes',
+  ],
   ['rotate', 'Girar páginas', 'Cambia la orientación del papel.', RotateCw, 'Girado'],
   ['number', 'Numerar páginas', 'Coloca un número consecutivo al pie.', Hash, 'Numerado'],
+  [
+    'headerfooter',
+    'Encabezado y pie',
+    'Escribe un texto arriba y abajo de cada página, con número de página y fecha si quieres.',
+    PanelTop,
+    'Con encabezado',
+  ],
+  [
+    'highlight',
+    'Resaltar y anotar',
+    'Resalta cada aparición de un texto y, si quieres, le añade una nota que se ve en cualquier lector de PDF.',
+    Highlighter,
+    'Resaltado',
+  ],
   ['watermark', 'Marca de agua', 'Añade texto diagonal semitransparente.', Stamp, 'Con marca'],
+  [
+    'redact',
+    'Tachar datos',
+    'Borra del PDF el texto que indiques, los DNI o los correos. No solo los tapa: el dato desaparece.',
+    EyeOff,
+    'Tachado',
+  ],
   [
     'protect',
     'Proteger PDF',
@@ -41,11 +86,86 @@ const tools = [
     LockKeyhole,
     'Protegido',
   ],
+  [
+    'sign',
+    'Firma digital',
+    'Firma el PDF con tu certificado digital (.p12 o .pfx). Haz esto al final: cualquier cambio posterior invalida la firma.',
+    BadgeCheck,
+    'firmado',
+  ],
   ['compress', 'Comprimir PDF', 'Optimiza el tamaño de las imágenes.', FileDown, 'Comprimido'],
+  [
+    'pdfa',
+    'Guardar en PDF/A',
+    'Guarda una copia en PDF/A-2b, el formato de archivo a largo plazo que piden muchos trámites. Pliego valida la copia antes de entregarla.',
+    Archive,
+    'PDF-A',
+  ],
   ['compare', 'Comparar versiones', 'Revisa las diferencias de texto por página.', FileDiff, 'Comparación'],
+  [
+    'verify',
+    'Verificar firmas',
+    'Revisa las firmas digitales de un PDF que recibiste: quién firmó, cuándo y si el documento cambió después.',
+    ShieldQuestion,
+    'Verificación',
+  ],
   ['txt', 'Extraer texto', 'Revisa y copia el texto en orden de lectura.', FileText, 'Texto'],
 ] as const
 export type Action = (typeof tools)[number][0]
+// Grupo de color de cada herramienta en la barra; un grupo nuevo lleva un separador.
+const groups: Record<Action, string> = {
+  merge: 'pageAction',
+  photos: 'pageAction',
+  extract: 'pageAction',
+  split: 'pageAction',
+  rotate: 'pageAction',
+  number: 'stampAction',
+  headerfooter: 'stampAction',
+  highlight: 'stampAction',
+  watermark: 'stampAction',
+  redact: 'fileAction',
+  protect: 'fileAction',
+  sign: 'fileAction',
+  compress: 'fileAction',
+  pdfa: 'fileAction',
+  compare: 'readAction',
+  verify: 'readAction',
+  txt: 'readAction',
+}
+type SignatureCheck = {
+  field: string
+  signer: string
+  issuer: string
+  signed: string | null
+  reason: string
+  location: string
+  intact: boolean
+  valid: boolean
+  trusted: boolean
+  covers: 'all' | 'revision' | 'changed' | 'partial' | 'unreadable' | 'unknown'
+  changes: '' | 'validation' | 'forms' | 'annotations' | 'other'
+  expires: string | null
+  expired: boolean
+  timestamp: boolean
+}
+const when = (iso: string | null) =>
+  iso
+    ? new Date(iso).toLocaleString('es-PE', { dateStyle: 'short', timeStyle: 'short' })
+    : 'sin fecha'
+function verdict(s: SignatureCheck): [string, 'good' | 'warn' | 'bad'] {
+  if (s.covers === 'unreadable' || s.covers === 'unknown') return ['No se pudo revisar esta firma', 'bad']
+  if (!s.intact || !s.valid || s.covers === 'changed' || s.covers === 'partial')
+    return ['No válida: el documento cambió después de firmarse', 'bad']
+  if (!s.trusted) return ['Documento intacto, pero Windows no reconoce a la entidad que emitió el certificado', 'warn']
+  return ['Firma válida', 'good']
+}
+const later = {
+  validation: 'datos para validar la firma a largo plazo',
+  forms: 'datos de formulario u otras firmas',
+  annotations: 'comentarios o anotaciones',
+  other: '',
+  '': '',
+}
 type Diff = {
   total: number
   truncated: boolean
@@ -60,7 +180,7 @@ export function ToolBar({ pick }: { pick: (action: Action) => void }) {
           key={action}
           title={label}
           onClick={() => pick(action)}
-          className={n < 3 ? 'pageAction' : n < 5 ? 'stampAction' : n < 7 ? 'fileAction' : 'readAction'}
+          className={groups[action] + (n && groups[tools[n - 1][0]] !== groups[action] ? ' groupStart' : '')}
         >
           <Icon />
           <span>{label}</span>
@@ -89,17 +209,48 @@ export function Toolbox({ doc, pages, current, close, discuss, go, action, commi
   const [file, setFile] = useState<File>(),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false)
+  const [after, setAfter] = useState(String(pages.length))
   const [start, setStart] = useState('1'),
     [position, setPosition] = useState('right')
+  const [header, setHeader] = useState(''),
+    [footer, setFooter] = useState('Página {pagina} de {total}'),
+    [align, setAlign] = useState('center')
   const [mark, setMark] = useState('BORRADOR'),
     [opacity, setOpacity] = useState(0.2)
+  const [color, setColor] = useState('yellow'),
+    [note, setNote] = useState(''),
+    [author, setAuthor] = useState(() => {
+      try {
+        return localStorage.getItem('pliego-autor') || ''
+      } catch {
+        return ''
+      }
+    })
+  // El certificado y su contraseña viven solo en este diálogo; nada se guarda en el navegador.
+  const [certificate, setCertificate] = useState<File>(),
+    [certificatePassword, setCertificatePassword] = useState(''),
+    [reason, setReason] = useState(''),
+    [place, setPlace] = useState('')
+  const [visibleSign, setVisibleSign] = useState(true),
+    [signPage, setSignPage] = useState(String(pages.length))
+  const [terms, setTerms] = useState(''),
+    [patterns, setPatterns] = useState<string[]>([])
   const [password, setPassword] = useState(''),
     [repeat, setRepeat] = useState('')
+  const [checks, setChecks] = useState<SignatureCheck[]>()
+  const [archiveMode, setArchiveMode] = useState('text')
+  const [photos, setPhotos] = useState<File[]>([]),
+    [photoMode, setPhotoMode] = useState('color'),
+    [photoSize, setPhotoSize] = useState('a4'),
+    [crop, setCrop] = useState(true)
+  const [splitMode, setSplitMode] = useState('every'),
+    [every, setEvery] = useState('1'),
+    [parts, setParts] = useState('')
   const [diff, setDiff] = useState<Diff>(),
     [done, setDone] = useState('')
   const item = tools.find((t) => t[0] === action)!
   const Icon = item[3]
-  const canApply = action !== 'txt' && action !== 'compare'
+  const canApply = !['txt', 'compare', 'sign', 'verify', 'split', 'pdfa'].includes(action)
   const text =
     action === 'txt'
       ? pages
@@ -136,6 +287,33 @@ export function Toolbox({ doc, pages, current, close, discuss, go, action, commi
       .join('\n\n') || ''
   const textFile = (s: string) =>
     save(new Blob(['\ufeff', s], { type: 'text/plain;charset=UTF-8' }), name + '.txt')
+  async function signDocument() {
+    const secret = certificatePassword
+    setCertificatePassword('')
+    if (!certificate) throw Error('Elige tu certificado .p12 o .pfx.')
+    if (!secret) throw Error('Escribe la contraseña del certificado.')
+    if (visibleSign && (!Number.isInteger(+signPage) || +signPage < 1 || +signPage > pages.length))
+      throw Error('Indica una página del 1 al ' + pages.length + ' para el recuadro de la firma.')
+    const fileName = doc.name.replace(/\.pdf$/i, '') + ' - firmado.pdf'
+    // El destino se elige antes de firmar: el navegador solo abre el diálogo justo después del clic.
+    const target = canSaveToDisk() ? await pickToSave(fileName, 'pdf') : null
+    if (canSaveToDisk() && !target) return
+    if (target && kindFor(target.name) !== 'pdf') throw Error('Guarda el PDF firmado con la extensión .pdf.')
+    const data = new FormData()
+    data.set('key', doc.key)
+    data.set('pages', new Blob([JSON.stringify(pages.map((p) => spec(p)))]))
+    data.set('certificate', certificate)
+    data.set('password', secret)
+    data.set('options', JSON.stringify({ visible: visibleSign, page: +signPage, reason, location: place }))
+    const signed = await (await api('sign', data)).blob()
+    if (target) {
+      await writeFile(target, signed)
+      setDone('PDF firmado guardado · ' + target.name)
+    } else {
+      save(signed, fileName)
+      setDone('PDF firmado preparado para descargar · ' + fileName)
+    }
+  }
   async function run(apply = true) {
     if (busy) return
     setError('')
@@ -147,10 +325,45 @@ export function Toolbox({ doc, pages, current, close, discuss, go, action, commi
         setDone('Texto preparado para descargar.')
         return
       }
+      if (action === 'sign') {
+        await signDocument()
+        return
+      }
+      if (action === 'verify') {
+        if (!file) throw Error('Elige el PDF firmado.')
+        setChecks(undefined)
+        const form = new FormData()
+        form.set('file', file)
+        setChecks((await (await api('verify', form)).json()).signatures)
+        return
+      }
       if (action === 'protect' && (!password || password !== repeat))
         throw Error('Introduce dos veces la misma contraseña.')
       if ((action === 'merge' || action === 'compare') && !file) throw Error('Selecciona el segundo PDF.')
+      if (action === 'photos' && !photos.length) throw Error('Elige una o más fotos JPG o PNG.')
+      if (action === 'photos' && photos.length > 60) throw Error('Puedes convertir hasta 60 fotos a la vez.')
       if (action === 'watermark' && !mark.trim()) throw Error('Escribe una marca de agua.')
+      if (action === 'headerfooter' && !header.trim() && !footer.trim())
+        throw Error('Escribe el texto del encabezado, del pie o de ambos.')
+      if ((action === 'merge' || action === 'photos') && (!after.trim() || !Number.isInteger(+after) || +after < 0 || +after > pages.length))
+        throw Error('Indica después de qué página insertar, del 0 al ' + pages.length + '.')
+      const termList = terms
+        .split('\n')
+        .map((t) => t.trim())
+        .filter(Boolean)
+      if (action === 'highlight' && !termList.length) throw Error('Escribe el texto que quieres resaltar.')
+      if (action === 'highlight')
+        try {
+          localStorage.setItem('pliego-autor', author.trim())
+        } catch {
+          // Sin almacenamiento el nombre solo vale para esta vez.
+        }
+      if (action === 'redact' && !termList.length && !patterns.length)
+        throw Error('Escribe el texto a tachar o elige DNI o correos.')
+      if (action === 'split' && splitMode === 'every' && !(Number.isInteger(+every) && +every >= 1 && +every < pages.length))
+        throw Error('Indica cada cuántas páginas cortar, del 1 al ' + (pages.length - 1) + '.')
+      if (action === 'split' && splitMode === 'ranges' && !parts.trim())
+        throw Error('Escribe las partes separadas por punto y coma, por ejemplo 1-3; 4-6.')
       if (action === 'number' && (!start || !Number.isInteger(+start)))
         throw Error('El número de inicio debe ser entero.')
       const data = new FormData()
@@ -166,12 +379,35 @@ export function Toolbox({ doc, pages, current, close, discuss, go, action, commi
           text: mark,
           opacity,
           password: action === 'protect' ? password : undefined,
+          after: action === 'merge' || action === 'photos' ? +after : undefined,
+          mode:
+            action === 'split'
+              ? splitMode
+              : action === 'photos'
+                ? photoMode
+                : action === 'pdfa'
+                  ? archiveMode
+                  : undefined,
+          size: action === 'photos' ? photoSize : undefined,
+          crop: action === 'photos' ? crop : undefined,
+          header,
+          footer,
+          align,
+          terms: action === 'redact' || action === 'highlight' ? termList : undefined,
+          color: action === 'highlight' ? color : undefined,
+          every: action === 'split' ? +every : undefined,
+          ranges: action === 'split' ? parts : undefined,
+          note: action === 'highlight' ? note : undefined,
+          author: action === 'highlight' ? author.trim() : undefined,
+          patterns: action === 'redact' ? patterns : undefined,
+          date: new Date().toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric' }),
         }),
       )
       data.set('action', action)
       data.set('current', String(current))
       if (apply && canApply) data.set('apply', '1')
       if (file) data.set('extra', file)
+      if (action === 'photos') for (const photo of photos) data.append('photo', photo)
       const res = await api('tools', data)
       if (action === 'compare') {
         setDiff(await res.json())
@@ -184,8 +420,9 @@ export function Toolbox({ doc, pages, current, close, discuss, go, action, commi
           return
         }
         const next = prepareDoc(result.document)
-        const position =
-          action === 'extract' ? 0 : action === 'merge' ? pages.length : (result.focus ?? current)
+        // Si las fotos reemplazaron un PDF en blanco, se va a la primera página.
+        const inserted = action === 'merge' || (action === 'photos' && next.pages.length === pages.length + photos.length)
+        const position = inserted ? +after : action === 'extract' || action === 'photos' ? 0 : (result.focus ?? current)
         const status =
           action === 'compress'
             ? kb(result.previous) + ' → ' + kb(next.bytes)
@@ -196,7 +433,16 @@ export function Toolbox({ doc, pages, current, close, discuss, go, action, commi
         return
       }
       const blob = await res.blob()
+      if (action === 'split') {
+        save(blob, name + '.zip')
+        setDone('ZIP con las partes preparado para descargar.')
+        return
+      }
       save(blob, name + '.pdf')
+      if (action === 'pdfa') {
+        setDone('Copia PDF/A validada · ' + kb(blob.size))
+        return
+      }
       const previous = Number(res.headers.get('X-Original-Size'))
       setDone(
         action === 'compress'
@@ -310,19 +556,310 @@ export function Toolbox({ doc, pages, current, close, discuss, go, action, commi
               <strong>{doc.name}</strong>
               <span>{pages.length} pág.</span>
             </div>
-            {(action === 'merge' || action === 'compare') && (
+            {(action === 'merge' || action === 'compare' || action === 'verify') && (
               <label className="pickPdf">
                 <FolderOpen />
-                {file?.name || 'Elegir segundo PDF'}
+                {file?.name || (action === 'verify' ? 'Elegir PDF firmado' : 'Elegir segundo PDF')}
                 <input
-                  aria-label="Segundo PDF"
+                  aria-label={action === 'verify' ? 'PDF firmado' : 'Segundo PDF'}
                   type="file"
                   accept=".pdf"
-                  onChange={(e) => setFile(e.target.files?.[0])}
+                  onChange={(e) => {
+                    setFile(e.target.files?.[0])
+                    setChecks(undefined)
+                  }}
                 />
               </label>
             )}
-            {action && ['number', 'watermark', 'extract', 'rotate'].includes(action) && (
+            {action === 'verify' && checks && (
+              <div className="signatureChecks">
+                {checks.map((s, n) => {
+                  const [title, tone] = verdict(s)
+                  return (
+                    <div className={'signatureCheck ' + tone} key={s.field + n}>
+                      <strong>
+                        {checks.length > 1 ? 'Firma ' + (n + 1) + ': ' : ''}
+                        {title}
+                      </strong>
+                      {s.signer && (
+                        <span>
+                          {s.signer}
+                          {s.issuer && ' · emitido por ' + s.issuer}
+                        </span>
+                      )}
+                      <span>
+                        Firmado el {when(s.signed)}
+                        {s.timestamp ? ' (con sello de tiempo)' : ' (fecha que declara quien firma)'}
+                      </span>
+                      {(s.reason || s.location) && <span>{[s.reason, s.location].filter(Boolean).join(' · ')}</span>}
+                      {s.covers === 'revision' && later[s.changes] && (
+                        <span>Después se añadieron {later[s.changes]}, cambios que la firma permite.</span>
+                      )}
+                      {s.expired && (
+                        <span>
+                          El certificado venció el {when(s.expires)}. Si se firmó antes, la firma sigue siendo de esa
+                          fecha.
+                        </span>
+                      )}
+                    </div>
+                  )
+                })}
+                <small>
+                  Pliego no consulta internet: no revisa si el certificado fue revocado. Para un trámite oficial,
+                  confirma también en Adobe Acrobat Reader.
+                </small>
+              </div>
+            )}
+            {action === 'photos' && (
+              <>
+                <label className="pickPdf">
+                  <FolderOpen />
+                  {photos.length
+                    ? photos.length === 1
+                      ? photos[0].name
+                      : photos.length + ' fotos, en el orden elegido'
+                    : 'Elegir fotos JPG o PNG'}
+                  <input
+                    aria-label="Fotos"
+                    type="file"
+                    accept=".jpg,.jpeg,.png"
+                    multiple
+                    onChange={(e) => setPhotos(Array.from(e.target.files ?? []))}
+                  />
+                </label>
+                <div className="segments" role="group" aria-label="Aspecto">
+                  {[
+                    ['color', 'Color'],
+                    ['gray', 'Grises'],
+                    ['bw', 'Blanco y negro'],
+                    ['original', 'Original'],
+                  ].map(([id, label]) => (
+                    <button key={id} aria-pressed={photoMode === id} onClick={() => setPhotoMode(id)}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="segments" role="group" aria-label="Tamaño de página">
+                  {[
+                    ['a4', 'A4'],
+                    ['letter', 'Carta'],
+                    ['fit', 'Como la foto'],
+                  ].map(([id, label]) => (
+                    <button key={id} aria-pressed={photoSize === id} onClick={() => setPhotoSize(id)}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <label className="checkRow">
+                  <input type="checkbox" checked={crop} onChange={(e) => setCrop(e.target.checked)} />
+                  Recortar y enderezar la hoja
+                </label>
+                <small>
+                  Si no se distingue bien la hoja, la foto se usa entera. Original deja la foto sin limpiar, útil para
+                  fotos que no son documentos.
+                </small>
+              </>
+            )}
+            {(action === 'merge' || action === 'photos') && (
+              <label>
+                Insertar después de la página
+                <input
+                  className="field"
+                  type="number"
+                  min={0}
+                  max={pages.length}
+                  value={after}
+                  onChange={(e) => setAfter(e.target.value)}
+                />
+                <small>Escribe 0 para ponerlo al principio. Con {pages.length} queda al final.</small>
+              </label>
+            )}
+            {action === 'headerfooter' && (
+              <>
+                <label>
+                  Encabezado
+                  <input
+                    className="field"
+                    value={header}
+                    maxLength={200}
+                    placeholder="Por ejemplo, el nombre de la oficina"
+                    onChange={(e) => setHeader(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Pie de página
+                  <input
+                    className="field"
+                    value={footer}
+                    maxLength={200}
+                    onChange={(e) => setFooter(e.target.value)}
+                  />
+                </label>
+                <small>
+                  Usa {'{pagina}'}, {'{total}'} y {'{fecha}'} para el número de página, el total y la fecha de hoy.
+                </small>
+                <label>
+                  Alineación
+                  <select className="field" value={align} onChange={(e) => setAlign(e.target.value)}>
+                    <option value="left">Izquierda</option>
+                    <option value="center">Centro</option>
+                    <option value="right">Derecha</option>
+                  </select>
+                </label>
+              </>
+            )}
+            {action === 'sign' && (
+              <>
+                <label className="pickPdf">
+                  <KeyRound />
+                  {certificate?.name || 'Elegir certificado (.p12 o .pfx)'}
+                  <input
+                    aria-label="Certificado digital"
+                    type="file"
+                    accept=".p12,.pfx"
+                    onChange={(e) => setCertificate(e.target.files?.[0])}
+                  />
+                </label>
+                <label>
+                  Contraseña del certificado
+                  <input
+                    className="field"
+                    type="password"
+                    autoComplete="off"
+                    value={certificatePassword}
+                    onChange={(e) => setCertificatePassword(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') run()
+                    }}
+                  />
+                </label>
+                <div className="row">
+                  <label>
+                    Motivo (opcional)
+                    <input
+                      className="field"
+                      value={reason}
+                      maxLength={120}
+                      placeholder="Conformidad"
+                      onChange={(e) => setReason(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Lugar (opcional)
+                    <input
+                      className="field"
+                      value={place}
+                      maxLength={80}
+                      placeholder="Lima"
+                      onChange={(e) => setPlace(e.target.value)}
+                    />
+                  </label>
+                </div>
+                <label className="checkRow">
+                  <input type="checkbox" checked={visibleSign} onChange={(e) => setVisibleSign(e.target.checked)} />
+                  Mostrar un recuadro con la firma
+                </label>
+                {visibleSign && (
+                  <label>
+                    En la página
+                    <input
+                      className="field"
+                      type="number"
+                      min={1}
+                      max={pages.length}
+                      value={signPage}
+                      onChange={(e) => setSignPage(e.target.value)}
+                    />
+                    <small>El recuadro va en la esquina inferior derecha.</small>
+                  </label>
+                )}
+                <small>
+                  El certificado y su contraseña solo los usa Pliego en tu PC para esta firma. No se guardan, no se
+                  envían a internet y la contraseña se borra del formulario al firmar. El PDF firmado se guarda
+                  aparte; el documento que editas no cambia.
+                </small>
+              </>
+            )}
+            {action === 'highlight' && (
+              <>
+                <label>
+                  Texto a resaltar, uno por línea
+                  <textarea
+                    className="field redactTerms"
+                    value={terms}
+                    rows={2}
+                    onChange={(e) => setTerms(e.target.value)}
+                  />
+                </label>
+                <div className="segments colors" role="group" aria-label="Color">
+                  {[
+                    ['yellow', 'Amarillo'],
+                    ['green', 'Verde'],
+                    ['pink', 'Rosa'],
+                    ['blue', 'Azul'],
+                  ].map(([id, label]) => (
+                    <button key={id} aria-pressed={color === id} className={'swatch ' + id} onClick={() => setColor(id)}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <label>
+                  Nota (opcional)
+                  <textarea
+                    className="field redactTerms"
+                    value={note}
+                    rows={2}
+                    maxLength={500}
+                    placeholder="Se ve al pasar el ratón o en el panel de comentarios"
+                    onChange={(e) => setNote(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Autor de la nota
+                  <input
+                    className="field"
+                    value={author}
+                    maxLength={60}
+                    placeholder="Tu nombre"
+                    onChange={(e) => setAuthor(e.target.value)}
+                  />
+                </label>
+              </>
+            )}
+            {action === 'redact' && (
+              <>
+                <label>
+                  Texto a tachar, uno por línea
+                  <textarea
+                    className="field redactTerms"
+                    value={terms}
+                    rows={3}
+                    placeholder={'Por ejemplo, un nombre\no un número de expediente'}
+                    onChange={(e) => setTerms(e.target.value)}
+                  />
+                </label>
+                {[
+                  ['dni', 'Todos los DNI (8 dígitos)'],
+                  ['email', 'Todos los correos electrónicos'],
+                ].map(([id, label]) => (
+                  <label className="checkRow" key={id}>
+                    <input
+                      type="checkbox"
+                      checked={patterns.includes(id)}
+                      onChange={(e) =>
+                        setPatterns(e.target.checked ? [...patterns, id] : patterns.filter((p) => p !== id))
+                      }
+                    />
+                    {label}
+                  </label>
+                ))}
+                <small>
+                  Solo encuentra texto digital. En un escaneo, reconoce el texto con OCR antes de tachar. Revisa el
+                  resultado antes de enviar el PDF.
+                </small>
+              </>
+            )}
+            {action && ['number', 'headerfooter', 'highlight', 'watermark', 'extract', 'rotate', 'redact'].includes(action) && (
               <label>
                 Páginas
                 <input
@@ -333,6 +870,62 @@ export function Toolbox({ doc, pages, current, close, discuss, go, action, commi
                 />
                 <small>Usa intervalos como 1-3, 5. Deja el campo vacío para incluir todas.</small>
               </label>
+            )}
+            {action === 'pdfa' && (
+              <>
+                <div className="segments" role="group" aria-label="Cómo guardar">
+                  <button aria-pressed={archiveMode === 'text'} onClick={() => setArchiveMode('text')}>
+                    Conservar el texto
+                  </button>
+                  <button aria-pressed={archiveMode === 'image'} onClick={() => setArchiveMode('image')}>
+                    Como imagen
+                  </button>
+                </div>
+                <small>
+                  {archiveMode === 'text'
+                    ? 'El texto se puede buscar y copiar. Si el documento usa fuentes que no van dentro del archivo o tiene formularios, Pliego te dirá por qué no se puede y no entregará una copia dudosa.'
+                    : 'Cada página se guarda como imagen a 200 ppp. Siempre cumple PDF/A, pero el texto ya no se puede buscar ni copiar.'}
+                </small>
+              </>
+            )}
+            {action === 'split' && (
+              <>
+                <div className="segments" role="group" aria-label="Cómo dividir">
+                  <button aria-pressed={splitMode === 'every'} onClick={() => setSplitMode('every')}>
+                    Cada N páginas
+                  </button>
+                  <button aria-pressed={splitMode === 'ranges'} onClick={() => setSplitMode('ranges')}>
+                    Por partes
+                  </button>
+                </div>
+                {splitMode === 'every' ? (
+                  <label>
+                    Páginas por archivo
+                    <input
+                      className="field"
+                      type="number"
+                      min={1}
+                      max={Math.max(1, pages.length - 1)}
+                      value={every}
+                      onChange={(e) => setEvery(e.target.value)}
+                    />
+                    <small>
+                      Con 1 cada página sale en su propio PDF. Este documento tiene {pages.length} páginas.
+                    </small>
+                  </label>
+                ) : (
+                  <label>
+                    Partes
+                    <input
+                      className="field"
+                      value={parts}
+                      placeholder="1-3; 4-6; 7-10"
+                      onChange={(e) => setParts(e.target.value)}
+                    />
+                    <small>Separa cada archivo con punto y coma. Dentro de una parte puedes usar comas: 1-2, 5; 3-4.</small>
+                  </label>
+                )}
+              </>
             )}
             {action === 'rotate' && (
               <div className="segments">
@@ -476,9 +1069,23 @@ export function Toolbox({ doc, pages, current, close, discuss, go, action, commi
                   Copiar texto
                 </button>
               ) : (
-                <button className="primary" disabled={busy} onClick={() => run()}>
+                <button
+                  className="primary"
+                  disabled={busy}
+                  onClick={() => run(action !== 'split' && action !== 'pdfa')}
+                >
                   {busy ? <LoaderCircle className="spin" /> : <Check />}
-                  {action === 'compare' ? 'Comparar ahora' : 'Aplicar al PDF'}
+                  {action === 'compare'
+                    ? 'Comparar ahora'
+                    : action === 'sign'
+                      ? 'Firmar y guardar'
+                      : action === 'verify'
+                        ? 'Revisar firmas'
+                        : action === 'split'
+                          ? 'Dividir y descargar'
+                          : action === 'pdfa'
+                            ? 'Guardar copia PDF/A'
+                            : 'Aplicar al PDF'}
                 </button>
               )}
             </div>
